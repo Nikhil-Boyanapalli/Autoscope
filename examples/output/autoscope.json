@@ -1,0 +1,7 @@
+{
+  "meta": {"run_id": "EXAMPLE", "input_file": "examples/scope.txt", "mode": "default", "autoscope_version": "0.1.0"},
+  "targets": [],
+  "summary": {"input_count": 3, "discovered_hostnames": 0, "live_hosts": 0, "open_ports_total": 0}
+}
+
+

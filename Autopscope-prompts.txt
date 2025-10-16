@@ -1,0 +1,393 @@
+High-level description (one-liner)
+
+AutoScope is a command-line pipeline that accepts a simple scope file (domains, wildcard patterns, CIDRs, IPs), performs reliable discovery (subdomains, DNS/IP resolution), validates ownership/legality (ASN/WHOIS checks), enumerates live hosts and services (light or deep scan modes), and produces structured, report-ready JSON and Markdown output for pentest engagement reporting.
+Non-functional constraints & environment
+
+Target OS: Kali Linux (Debian-based). Must work on a default Kali installation with standard pentesting tools installed or installable via apt/apt-get.
+
+Language: Python 3.11+. Use idiomatic async code (asyncio) where concurrency matters, but synchronous parts are acceptable when simpler.
+
+No GUI — CLI only.
+
+Use subprocess wrappers for external tools (e.g., amass, subfinder, nmap, whatweb, dig, whois, shodan optional).
+
+Provide robust error handling and clear terminal output.
+
+Respect legal and ethical constraints — before scanning any target, AutoScope should require explicit consent or a --force override and show a consent/warning message. Include a config flag --assume-consent only for lab/owned-network use.
+
+Code must be modular (separate modules for discovery, validation, scanning, reporting).
+
+Include unit tests and a small integration test suite (mock external calls).
+
+Provide a requirements.txt and an optional setup.py/pyproject.toml and packaging instructions.
+
+License: MIT (or another permissive open-source license) by default.
+
+Core features & CLI surface
+CLI skeleton (example)
+autoscope --input scope.txt --output ./results --mode fast --concurrency 50 --exclude example.com,10.0.0.0/8 --report-format json,md --force
+
+Required flags/options
+
+-i, --input <file>: required. one-per-line scope file. Lines may include:
+
+example.com
+
+*.example.com
+
+10.0.0.0/24
+
+192.168.1.10
+
+-o, --output <dir>: optional. directory for logs and output. (default ./autoscope_results/<timestamp>/)
+
+--mode <fast|deep|default>:
+
+fast — discovery + quick liveness checks (no full port scans).
+
+default — discovery + targeted nmap -sS -Pn -p T:1-1024 on live hosts.
+
+deep — comprehensive nmap -sS -sV -A with service enumeration and common scripts.
+
+--concurrency <int>: max concurrent network operations (default 20).
+
+--exclude <csv>: list of domains/CIDRs to exclude from scanning.
+
+--report-format <csv>: json, md, csv (default json,md).
+
+--no-whois: skip WHOIS/ASN checks.
+
+--shodan-key <key>: optional for Shodan lookups (if provided).
+
+--assume-consent: bypass the consent prompt (only for lab/owned targets).
+
+--rate-limit <r>: requests/sec to any external enumerator to avoid hammering DNS or APIs.
+
+--timeout <secs>: network timeout (default 8s).
+
+--debug: verbose debug logging.
+
+--version/--help
+
+Input format & parsing
+
+Input file: strip empty lines and comments (# comment permitted).
+
+Expand wildcard domains: *.example.com triggers brute force and passive discovery.
+
+Support single-line CIDR or IPv4 address input. IPv6 optional but supported if easily available.
+
+Validate input syntactically and reject (with helpful error) malformed lines.
+
+Pipeline / Modules (implementation detail)
+Module breakdown
+
+cli — argument parsing, top-level orchestration.
+
+io — input parsing, output directories, file I/O.
+
+discover — subdomain enumeration (amass/subfinder/ct), DNS brute forcing, passive sources.
+
+resolve — DNS resolution, CNAME chain resolution, DNS record types (A, AAAA, CNAME, TXT, NS, MX).
+
+ownership — ASN lookup, WHOIS parsing, reverse PTR, certificate issuer checks (optional).
+
+liveness — HTTP(S) HEAD request, ping/ICMP (if permitted), TCP connect to common ports.
+
+scan — orchestrates nmap invocations; uses templates per --mode. Handles batching and excludes.
+
+fingerprint — whatweb, nmap -sV parsing, banner-grab fallbacks.
+
+report — JSON/Markdown/CSV generator, summary statistics, timestamping.
+
+logger — structured logging (rotating files), audit logs for every external command executed.
+
+utils — concurrency pool wrappers, subprocess timeout wrappers, rate limiter.
+
+Key interactions
+
+discover → returns candidate hostnames.
+
+resolve → maps hostnames to IPs and vice versa.
+
+ownership → annotate IPs/hostnames as in-scope or likely out-of-scope (based on ASN/WHOIS).
+
+liveness → filters to live hosts for scan.
+
+scan → enriches with open ports, services, versions.
+
+report → collects everything into normalized schema.
+
+External tool integration (requirements)
+
+Detect presence of required binaries at startup. If missing, print nice instructions (e.g., apt install amass subfinder nmap whatweb).
+
+Prefer to use OS packages (apt). Optionally support installing Python-only dependencies via pip.
+
+When calling external tools:
+
+Use a safe subprocess wrapper that captures stdout/stderr, returns exit codes, and times out.
+
+Sanitize command arguments to prevent shell injection.
+
+Tools to integrate (order optional):
+
+subfinder, amass, assetfinder (for subdomain discovery)
+
+nmap (scanning)
+
+whatweb, httpx (service/technology fingerprinting)
+
+dig / dnsx (resolution)
+
+whois, rdap (ownership)
+
+shodan (optional via API key)
+
+crt.sh queries via direct HTTP calls (passive discovery)
+
+Python aiohttp for HTTP checks and fetching certificates
+
+Output schema (canonical JSON)
+
+Design a single JSON schema (example fields):
+
+{
+  "meta": {
+    "run_id": "2025-10-15T12:34:56Z",
+    "input_file": "scope.txt",
+    "mode": "default",
+    "kali_version": "2025.x",
+    "autoscope_version": "0.1.0"
+  },
+  "targets": [
+    {
+      "identifier": "sub.example.com",
+      "type": "hostname",
+      "resolved_ips": ["1.2.3.4"],
+      "whois": {
+        "asn": "AS12345",
+        "network_name": "EXAMPLE-NET",
+        "registrant": "Example Corp",
+        "country": "US"
+      },
+      "ownership_confidence": "high",  // low/medium/high
+      "live": true,
+      "services": [
+        { "port": 443, "proto": "tcp", "service": "https", "product": "nginx", "version": "1.23.1", "banner": "..." }
+      ],
+      "technologies": ["nginx", "PHP"],
+      "notes": ["cert CN mismatch", "matches exclude list"]
+    }
+  ],
+  "summary": {
+    "input_count": 10,
+    "discovered_hostnames": 123,
+    "live_hosts": 42,
+    "open_ports_total": 127
+  }
+}
+
+
+Acceptance criteria / tests
+Unit tests (pytest)
+
+Input parsing: valid/invalid lines.
+
+Substitution logic: wildcard expansion stubbed to a mock discovery backend.
+
+Ownership classifier logic: given mock WHOIS/ASN, verify in-scope/out-of-scope assignments.
+
+Report serializer returns valid JSON schema.
+
+Integration tests (CI)
+
+Use a local mock server (or pre-provisioned lab domain) to test end-to-end:
+
+Provide test_scope.txt with a lab domain (owned by CI).
+
+Run autoscope --input test_scope.txt --mode fast --assume-consent and assert:
+
+JSON produced
+
+at least one live host in results
+
+exit code 0
+
+External command calls must be mocked where network access is not permitted.
+
+Manual tests (instructions)
+
+Run against a controlled lab range (e.g., 192.0.2.0/29 or a domain you own) to verify behavior.
+
+Validate --exclude prevents scanning excluded CIDRs/domains.
+
+Validate --assume-consent bypasses prompt.
+
+Safety, ethics & legal considerations
+
+Default behavior must not run destructive scans (no --script NSEs that could exploit).
+
+Display a prominent consent banner before executing any scanning stage:
+WARNING: AutoScope will perform network enumeration and scanning. Only use against systems you own or have explicit permission to test. Type 'YES' to continue or rerun with --assume-consent in lab settings.
+
+mplement rate-limiting and backoff to avoid DOSing DNS providers or targets.
+
+Add a clear README legal notice and "How to get permission" guidance.
+
+Log all performed actions and produce an audit.log containing exact commands invoked, timestamps, and user-specified flags.
+
+Performance & operational concerns
+
+Use async + semaphore to limit concurrency.
+
+Avoid trying to resolve the same hostname repeatedly; cache DNS results in-memory and on disk (/tmp/autoscope_cache.json) with TTL.
+
+Implement batching for nmap scans (e.g., group hosts into 50-host batches).
+
+Allow --concurrency and --rate-limit tuning.
+
+Memory use should be bounded; streams should be processed incrementally (don't buffer huge outputs unnecessarily).
+
+Extensibility & plugin architecture
+
+Keep discover and scanner as plugin interfaces so new discovery sources (e.g., API keys for Censys) and scan templates can be added without modifying core.
+
+Provide a plugins/ folder that automatically loads Python plugin files implementing a simple interface:
+class Plugin:
+    name = "myplugin"
+    def discover(self, inputs): ...
+
+Logging, UX & developer ergonomics
+
+Console output should include a progress spinner or summary lines (no GUI).
+
+--debug mode prints full stdout/stderr of invoked tools to debug.log but keep terminal output concise.
+
+Write machine-readable logs (JSON lines) to audit.log.
+
+Exit codes:
+
+0 success
+
+1 generic error
+
+2 user aborted (no consent)
+
+3 input validation error
+
+Packaging, docs, and deliverables
+
+Deliverables for the implementation:
+
+Complete source code with modular layout.
+
+README.md covering:
+
+Overview and high-level workflow.
+
+Installation steps (including apt and pip commands).
+
+Example usage and sample scope.txt.
+
+Safety/ethics/legal notice.
+
+Troubleshooting and dependencies.
+
+requirements.txt / pyproject.toml.
+
+Unit tests and integration tests + instructions for running them.
+
+Example scope.txt and example outputs (JSON + Markdown) generated against a controlled lab.
+
+CHANGELOG.md and LICENSE (MIT).
+
+CI pipeline (GitHub Actions) that runs linting and tests (mocking external binaries where needed).
+
+Optional: autoscope.service systemd unit example for scheduled scans (documented as not recommended for scanning external networks).
+
+Example input & expected output (concise)
+
+Input scope.txt:
+*.acme-lab.example
+api.acme-lab.example
+10.10.10.0/30
+# comment line
+
+Command:
+autoscope -i scope.txt -o ./results -m default --concurrency 30
+
+Expected high-level outputs:
+
+./results/2025-10-15T12-34-56Z/autoscope.json
+
+./results/2025-10-15T12-34-56Z/autoscope.md (summary)
+
+./results/2025-10-15T12-34-56Z/audit.log
+
+./results/2025-10-15T12-34-56Z/raw/ (raw outputs from subcommands)
+
+Implementation notes / helpful tips for the AI developer
+
+Favor clarity & auditability over clever micro-optimizations.
+
+Keep third-party API usage optional behind feature flags/API keys.
+
+For DNS/CRT lookups, respect rate limits and cache results.
+
+For WHOIS/RDAP, prefer RDAP where possible (JSON responses).
+
+Where possible, parse tool outputs into structured JSON using official flags (nmap -oX or -oJ when available) instead of fragile text parsing.
+
+Provide robust mocking for tests — network calls and subprocess calls must be replaceable with deterministic fixtures in CI.
+
+Include a documented "security review" checklist in the repo (what the tool does and why it's safe).
+
+Success criteria (when is the job done?)
+
+The tool installs and runs on a default Kali VM (provided dependencies installed).
+
+For a controlled lab target, the tool discovers subdomains, resolves hosts, marks live hosts, runs nmap scans, and writes correct JSON + Markdown outputs.
+
+All unit tests and integration tests pass in CI.
+
+README, license, and usage docs exist and include a clear legal/ethics warning.
+
+The codebase is modular and documented; new discovery/scanning plugins can be added easily.
+
+Example commit/branch plan (milestones)
+
+init — project skeleton, CLI parser, README stub.
+
+discover — implement passive discovery + unit tests.
+
+resolve — DNS resolution and caching.
+
+ownership — basic ASN/WHOIS classifier.
+
+liveness — HTTP/tcp checks.
+
+scan — nmap integration & batching.
+
+report — JSON/MD serializer and sample outputs.
+
+tests — unit/integration tests and CI.
+
+docs — finalize README, license, change log.
+
+release — tag v0.1.0.
+
+Final notes to the implementer
+
+Prioritize safety, auditability and reproducible results.
+
+Keep interfaces simple and document every external command call.
+
+Remember: the tool's main value is helping pentesters quickly define and validate scope with confidence — not replacing deep manual reconnaissance or active exploitation.
+
+If you (the implementer) need scaffolding, generate:
+
+A minimal Python project skeleton with cli.py, discover.py, resolve.py, scan.py, report.py, utils.py, and tests/ — but do not implement behavior beyond the skeleton unless explicitly requested.
+
+Good luck — build it like you'd want to use it on a real engagement, and include a strong legal/consent guard.
+

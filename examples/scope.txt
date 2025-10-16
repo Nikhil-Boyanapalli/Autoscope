@@ -1,0 +1,6 @@
+# Example scope file
+*.acme-lab.example
+api.acme-lab.example
+10.10.10.0/30
+
+
